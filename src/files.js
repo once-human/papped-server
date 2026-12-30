@@ -1,5 +1,13 @@
 import { readFile, readdir, rename, rm, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Refusal } from './http.js';
+
+/** How much of the disk is spoken for. Claimed before anything slow happens, so many uploads at once can't all squeeze in. */
+export class Disk {
+  constructor(room, used) { this.room = room; this.used = used; }
+  claim(n) { if (this.used + n > this.room) throw new Refusal(507, 'No room left'); this.used += n; }
+  free(n) { this.used -= n; }
+}
 
 /** Bytes on disk, named by an id we made. */
 export class Files {

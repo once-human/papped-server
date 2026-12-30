@@ -20,6 +20,12 @@ export function json(b) {
   return v;
 }
 
+export function text(v, max, what) {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (!t || t.length > max) throw new Refusal(400, `${what} is missing or too long`);
+  return t;
+}
+
 /** Only ids shaped like ours ever reach the database or the disk. */
 export function uuid(v) {
   const t = String(v ?? '').toLowerCase();
