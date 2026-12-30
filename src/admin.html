@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Papped desk</title>
+<style>body{font:17px/1.45 system-ui;margin:0 auto;max-width:900px;padding:32px 20px;background:#f1eee6;color:#1b1816}h1{color:#cf2e22;letter-spacing:-.04em;font-size:44px;margin:0 0 20px}h2{margin:40px 0 12px}
+form{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:grid;gap:4px;font-size:15px}input,button{font:inherit;padding:10px 12px;border:1px solid #1b181666;background:#fff;color:inherit;border-radius:6px}button{background:#1b1816;color:#fff;cursor:pointer}
+#photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px}img{width:100%;aspect-ratio:.8;object-fit:cover;background:#ccc}.row{display:flex;gap:8px;margin-top:6px}#say{min-height:1.5em;color:#a01c12}</style>
+<h1>Papped desk</h1><label>Desk key <input id="key" type="password" autocomplete="off"></label><p id="say" role="status"></p>
+<h2>Photos to look at</h2><div id="photos"></div><h2>Reports</h2><ul id="reports"></ul>
+<h2>New event</h2><form id="new"><label>Title<input name="title" required maxlength="60"></label><label>Place<input name="place" required maxlength="80"></label>
+<label>Latitude<input name="lat" type="number" step="any" required></label><label>Longitude<input name="lon" type="number" step="any" required></label>
+<label>Starts<input name="starts" type="datetime-local" required></label><label>Ends<input name="ends" type="datetime-local" required></label>
+<label>How far around it, in metres<input name="radius" type="number" value="300" required></label><button>Put it on</button></form>
+<script>
+const $=(q)=>document.querySelector(q),say=(t)=>{$('#say').textContent=t};
+async function call(path,method='GET',body){const r=await fetch(path,{method,headers:{'x-admin':$('#key').value},body:body&&JSON.stringify(body)});if(!r.ok)throw Error((await r.json()).error);return r}
+const button=(t,f)=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>f().then(load).catch(e=>say(e.message));return b};
+async function load(){if(!$('#key').value)return;try{const q=await(await call('/admin/queue')).json();say('');
+$('#photos').replaceChildren(...await Promise.all(q.photos.map(async p=>{const d=document.createElement('div'),i=new Image(),t=document.createElement('div'),r=document.createElement('div');i.alt='Photo by '+p.by;i.src=URL.createObjectURL(await(await call('/admin/photos/'+p.id)).blob());t.textContent=`${p.by}, ${p.title}${p.state==='down'?' (taken down)':''}`;r.className='row';r.append(button('Keep',()=>call(`/admin/photos/${p.id}/keep`,'POST')),button('Remove',()=>call(`/admin/photos/${p.id}/drop`,'POST')));d.append(i,t,r);return d})));
+$('#reports').replaceChildren(...q.reports.map(r=>{const l=document.createElement('li');l.append(`${r.reason}: ${r.about} `,button('Done',()=>call(`/admin/reports/${r.id}/close`,'POST')));return l}))}catch(e){say(e.message)}}
+$('#key').onchange=load;$('#new').onsubmit=async e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));for(const k of['lat','lon','radius'])f[k]=Number(f[k]);f.starts=new Date(f.starts).toISOString();f.ends=new Date(f.ends).toISOString();try{await call('/admin/events','POST',f);say('It’s on.');e.target.reset()}catch(x){say(x.message)}};
+</script></html>
