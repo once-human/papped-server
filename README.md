@@ -1,24 +1,23 @@
 # Papped server
 
-Signs people in, carries photos and issues between friends, and runs events. Node only, nothing to install.
+Holds sealed photos until the person they're for collects them. Node only, nothing to install.
 
-    npm run dev    # test mode: sign-in codes are shown in the app
-    npm start      # real mode: refuses to sign anyone in until texts can be sent
+    npm start      # port 4870, this machine only
     npm test
 
-It listens on port 4870. The desk, for checking photos and adding events, is at `/admin`. Its key is in `data/desk.key`.
+## How it works
 
-**Never run test mode where strangers can reach it.** Anyone could sign in as any number.
+- **No accounts.** A phone signs each request with its secret key, and its id is made from the same key.
+- **Doors.** Each pair of friends can work out the same secret. You register a scrambled copy, and only someone who knows the original can leave something in your box.
+- **Sealed.** Parcels are locked on the sender's phone for one person. The server can't open them, and it isn't told who sent them.
+- **Receipts.** Collecting a parcel deletes it. A signed receipt waits for the sender.
 
-## What it keeps
-
-- Phone numbers and sign-in tokens only as scrambled values.
-- Letters until they are collected, then nothing. They are not end-to-end encrypted, so whoever runs the server could read one in transit.
-- Event photos until their owner removes them. The place is checked when a photo arrives and never stored.
+It can still see that a box exists, how many friends it has, how big parcels are, when they arrive, and the internet address of each request. Parcels are deleted after 30 days.
 
 ## Before it goes public
 
-- A company to send the texts: pass `sms(phone, code)` to `papped()` in `src/main.js`.
-- HTTPS in front of it, and a machine that stays on.
-- Backups of `data/`.
-- Apple's App Attest, to refuse anything that isn't the real app on a real iPhone.
+- The app doesn't talk to it yet.
+- A machine that stays on, HTTPS in front, and `PAPPED_PROXIED=1` only if a proxy is there. The `Dockerfile` is a starting point and hasn't been built yet.
+- Notifications need a paid Apple developer account.
+
+Phone sign-in and events from the first version are in the history at `b6bd857`.
