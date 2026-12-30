@@ -142,8 +142,13 @@ test('a number belongs to whoever texts from it, once', async () => {
   assert.deepEqual((await text('+91 98000-00001', s.text)).json, { ok: true }); assert.deepEqual((await text('+919800000009', s.text)).json, { ok: false });
   assert.equal((await signed(k, 'GET', '/v1/me')).json.phone, true);
   await signed(k, 'PUT', '/v1/me', { name: 'K', username: 'kabir.one' });
-  // The same number on a new phone takes over, and the old account is gone with everything in it.
-  await join_(m, '+919800000001'); assert.deepEqual((await signed(k, 'GET', '/v1/me')).json, { phone: false });
+  // The same number on another phone pauses the old account. Nobody can use it, and its name is held.
+  await join_(m, '+919800000001'); const was = (await signed(k, 'GET', '/v1/me')).json; assert.equal(was.phone, false); assert.equal(was.lost, true);
+  assert.equal((await signed(k, 'PUT', '/v1/box', { doors: [] })).status, 403); assert.equal((await signed(m, 'PUT', '/v1/me', { username: 'kabir.one' })).status, 409);
+  // If it was a trick, one text from the real phone takes it back, and the other one is out.
+  await join_(k, '+919800000001'); assert.equal((await signed(k, 'GET', '/v1/me')).json.username, 'kabir.one'); assert.equal((await signed(m, 'GET', '/v1/me')).json.phone, false);
+  // If it wasn't, the old one is gone after a week.
+  await join_(m, '+919800000001'); clock += 7 * 86400_000 + 1000; await app.people.sweep(); assert.deepEqual((await signed(k, 'GET', '/v1/me')).json, { phone: false });
   assert.equal((await signed(m, 'PUT', '/v1/me', { name: 'K', username: 'kabir.one' })).status, 200);
   const late = (await signed(person(), 'POST', '/v1/start')).json; clock += 601_000; assert.deepEqual((await text('+919800000002', late.text)).json, { ok: false });
   app.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); assert.equal(readFileSync(join(dir, 'boxes.db')).includes('9800000001'), false);

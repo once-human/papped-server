@@ -13,7 +13,7 @@ export function openDb(dir) {
     -- One person, one phone number, one secret key. The number is only ever stored scrambled.
     CREATE TABLE IF NOT EXISTS people (
       id TEXT PRIMARY KEY, card BLOB NOT NULL, phone TEXT UNIQUE, username TEXT UNIQUE, name TEXT NOT NULL DEFAULT '',
-      portrait TEXT, place TEXT, made INTEGER NOT NULL, banned INTEGER NOT NULL DEFAULT 0
+      portrait TEXT, place TEXT, made INTEGER NOT NULL, banned INTEGER NOT NULL DEFAULT 0, lost INTEGER
     );
     CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people ON DELETE CASCADE, until INTEGER NOT NULL);
     -- Colleges, let in one at a time.

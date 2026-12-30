@@ -42,9 +42,11 @@ export class People {
     const key = this.#hide(phone), old = this.db.prepare('SELECT id, banned FROM people WHERE phone = ?').get(key);
     if (old && old.id !== c.person) {
       if (old.banned) return { ok: false }; // Closed for a reason. The number doesn't get another go.
-      await this.leave({ id: old.id });     // A new phone without the old key. The old account can't be opened by anyone now.
+      // Usually a new phone without the old key. But it could be someone tricked into sending another person's text, so the old
+      // account is only paused. One text from the real owner's phone within a week takes it straight back.
+      this.db.prepare('UPDATE people SET phone = NULL, lost = ? WHERE id = ?').run(this.now(), old.id);
     }
-    this.db.prepare('UPDATE people SET phone = ? WHERE id = ?').run(key, c.person); return { ok: true };
+    this.db.prepare('UPDATE people SET phone = ?, lost = NULL WHERE id = ?').run(key, c.person); return { ok: true };
   }
   /** Signed in, with a proven number, and let in. Everything beyond signing up needs this. */
   member(me) {
@@ -59,7 +61,7 @@ export class People {
     const p = this.#row(me.id); if (!p) return { phone: false };
     const inside = this.#in(p);
     return {
-      phone: Boolean(p.phone), banned: Boolean(p.banned), username: p.username, name: p.name, portrait: Boolean(p.portrait), papped: this.count(p.id), inside,
+      phone: Boolean(p.phone), lost: Boolean(p.lost), banned: Boolean(p.banned), username: p.username, name: p.name, portrait: Boolean(p.portrait), papped: this.count(p.id), inside,
       ahead: inside ? 0 : this.db.prepare('SELECT count(*) AS n FROM people WHERE place IS NULL AND phone IS NOT NULL AND made < ?').get(p.made).n,
     };
   }
@@ -180,7 +182,7 @@ export class People {
   }
   /** Files left by a crash, and people who never finished signing up. */
   async sweep() {
-    this.db.prepare('DELETE FROM people WHERE phone IS NULL AND made < ? AND banned = 0').run(this.now() - 2 * DAY);
+    for (const p of this.db.prepare('SELECT id FROM people WHERE phone IS NULL AND banned = 0 AND coalesce(lost + ?1, made + ?2) < ?3').all(7 * DAY, 2 * DAY, this.now())) await this.leave(p);
     const old = this.db.prepare('DELETE FROM reports WHERE closed > 0 AND closed < ? RETURNING file').all(this.now() - 90 * DAY);
     for (const r of old) if (r.file) await this.files.erase(r.file);
     const known = new Set(this.db.prepare('SELECT file FROM parcels UNION ALL SELECT file FROM blobs UNION ALL SELECT file FROM vaults UNION ALL SELECT portrait FROM people WHERE portrait IS NOT NULL UNION ALL SELECT file FROM reports WHERE file IS NOT NULL').all().map((r) => r.file));
