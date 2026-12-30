@@ -17,7 +17,7 @@ export class Accounts {
 
   async start(body, ip) {
     const phone = this.#phone(body.phone), key = this.#hide(phone);
-    this.limiter.hit(`start:${key}`, 5, 60 * MINUTE); this.limiter.hit(`start:${ip}`, 20, 60 * MINUTE);
+    this.limiter.hit(`start:${key}`, 5, 60 * MINUTE); this.limiter.hit(`start:${ip}`, 300, 60 * MINUTE);
     if (!this.sms && !this.dev) throw new Refusal(503, "Codes can't be sent yet");
     const code = String(randomInt(1_000_000)).padStart(6, '0');
     this.db.prepare('INSERT OR REPLACE INTO codes (phone, code, until, tries) VALUES (?, ?, ?, 0)')
@@ -28,7 +28,7 @@ export class Accounts {
 
   verify(body, ip) {
     const key = this.#hide(this.#phone(body.phone));
-    this.limiter.hit(`verify:${ip}`, 60, 60 * MINUTE);
+    this.limiter.hit(`verify:${ip}`, 600, 60 * MINUTE);
     const row = this.db.prepare('SELECT * FROM codes WHERE phone = ?').get(key);
     if (!row || row.until < this.now() || row.tries >= 5) throw new Refusal(401, 'That code has expired. Ask for a new one.');
     const right = timingSafeEqual(Buffer.from(row.code), Buffer.from(this.#hide(key + String(body.code ?? ''))));
