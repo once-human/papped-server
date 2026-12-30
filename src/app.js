@@ -56,7 +56,7 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
     // The company that receives our texts passes them on here.
     if (is('POST', '/hooks/sms')) {
       if (!hook || !same(req.headers['x-hook-key'] ?? url.searchParams.get('key'), hook)) throw new Refusal(401, 'Not yours');
-      const b = await readBody(req, SMALL), form = String(req.headers['content-type']).includes('form') ? Object.fromEntries(new URLSearchParams(b.toString())) : json(b);
+      const b = await readBody(req, SMALL), form = b[0] !== 0x7b ? Object.fromEntries(new URLSearchParams(b.toString())) : json(b);
       return people.texted(form.from ?? form.From ?? form.sender, form.text ?? form.Body ?? form.message);
     }
     // Leaving something. Not signed: the door says "a friend", and that's all we need to know.
