@@ -6,6 +6,7 @@ import { Disk, Files } from './files.js';
 import { Limiter, Refusal, json, readBody } from './http.js';
 import { sha, signer } from './keys.js';
 import { People } from './people.js';
+import { Here } from './here.js';
 
 const SMALL = 200_000, HOUR = 3_600_000;
 const same = (a, b) => timingSafeEqual(sha(String(a ?? '')), sha(String(b ?? '')));
@@ -15,7 +16,7 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
   if (!secret) throw new Error('A secret is needed to scramble phone numbers');
   const db = openDb(dir), limiter = new Limiter(now), files = new Files(dir);
   const used = db.prepare('SELECT (SELECT coalesce(sum(size), 0) FROM parcels) + (SELECT coalesce(sum(size), 0) FROM blobs) AS n').get().n;
-  const disk = new Disk(room, used), boxes = new Boxes({ db, files, now, disk });
+  const disk = new Disk(room, used), boxes = new Boxes({ db, files, now, disk }), here = new Here({ now });
   const people = new People({ db, files, disk, boxes, limiter, now, secret, number, open });
 
   // Behind a proxy, only the address the proxy itself added can be believed: the last one.
@@ -43,6 +44,7 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
     ['POST', '/v1/reports', (me, _, b) => people.report(me, json(b)), 6_000_000],
     ['PUT', '/v1/box', (me, _, b) => { people.member(me); return boxes.open(me, json(b)); }],
     ['GET', '/v1/box', (me, _, __, ___, url, gone) => (url.searchParams.has('all') ? boxes.all(me, url.searchParams.get('after')) : boxes.look(me, Number(url.searchParams.get('wait')), gone))],
+    ['GET', '/v1/here', (me, _, __, ___, url, gone) => here.look(me, Number(url.searchParams.get('wait')), gone)],
     ['GET', `/v1/box/${LETTER}`, (me, [id]) => boxes.take(me, id)],
     ['DELETE', `/v1/box/${LETTER}`, (me, [id], b) => boxes.done(me, id, json(b))],
   ].map(([m, p, f, most = SMALL]) => [m, new RegExp(`^${p}$`), f, most]);
@@ -65,6 +67,8 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
       const door = boxes.knock(drop[1], req.headers['x-door']);
       return boxes.leave(drop[1], drop[2], door, await readBody(req, Boxes.biggest));
     }
+    const near = new RegExp(`^/v1/here/${ID}$`).exec(path);
+    if (near && req.method === 'POST') { const door = boxes.knock(near[1], req.headers['x-door']); return here.say(near[1], door, await readBody(req, 4000)); }
     if (is('POST', '/v1/receipts')) return boxes.receipts(json(await readBody(req, SMALL)));
     const blob = new RegExp(`^/v1/blob/${BLOB}$`).exec(path);
     if (blob && req.method === 'GET') return people.get(blob[1]);

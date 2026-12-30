@@ -57,6 +57,16 @@ test('a friend leaves a parcel, it arrives whole, and the receipt comes back', a
   assert.deepEqual((await call('/v1/receipts', { method: 'POST', body: JSON.stringify({ letters: [letter, randomUUID()] }) })).json, [{ letter, sig: receipt }]);
   assert.deepEqual((await signed(k, 'GET', '/v1/box')).json, []); assert.deepEqual(files(), []);
 });
+test("being in a chat is passed along, kept nowhere, and closed to strangers", async () => {
+  const k = person(), door = randomBytes(32); await open(k, door);
+  const say = (d, body = 'here') => call(`/v1/here/${k.id}`, { method: 'POST', body, headers: { 'x-door': d.toString('base64') } });
+  assert.equal((await say(randomBytes(32))).status, 403);
+  assert.equal((await say(door)).status, 200); assert.deepEqual((await signed(k, 'GET', '/v1/here?wait=0')).json, [], 'nobody was listening');
+  const wait = signed(k, 'GET', '/v1/here?wait=5'); await new Promise((r) => setTimeout(r, 60));
+  assert.equal((await say(door, 'typing')).status, 200); assert.deepEqual((await wait).json, [Buffer.from('typing').toString('base64')]);
+  assert.equal((await say(door, 'x'.repeat(5000))).status, 413);
+  assert.deepEqual(files(), []);
+});
 test('strangers, old friends and unknown boxes all get the same shut door', async () => {
   const k = person(), door = randomBytes(32), no = async (to, d) => { const r = await leave(to, d, 'x'); return [r.status, r.json.error]; };
   await open(k, door); const a = await no(k, randomBytes(32)), b = await no(person(), door);
