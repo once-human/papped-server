@@ -1,118 +1,126 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { papped } from '../src/app.js';
+import { Boxes } from '../src/boxes.js';
+import { sha } from '../src/keys.js';
 
 let app, base, dir, clock = Date.parse('2027-01-02T20:00:00Z');
-const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]);
-const call = async (path, { method = 'GET', as, body, headers = {}, raw } = {}) => {
-  const r = await fetch(base + path, { method, headers: { ...(as && { authorization: `Bearer ${as.token}` }), ...headers }, body: raw ?? (body && JSON.stringify(body)) });
+const start = async (o = {}) => {
+  app = papped({ dir, now: () => clock, ...o });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${app.server.address().port}`;
+};
+before(async () => { dir = mkdtempSync(join(tmpdir(), 'papped-')); await start(); });
+after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
+
+function person() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const card = Buffer.concat([publicKey.export({ format: 'der', type: 'spki' }).subarray(-32), randomBytes(32)]);
+  return { key: privateKey, card, id: sha(card).subarray(0, 16).toString('hex') };
+}
+const call = async (path, { method = 'GET', headers = {}, body, signal } = {}) => {
+  const r = await fetch(base + path, { method, headers, body, signal });
   const b = Buffer.from(await r.arrayBuffer());
   return { status: r.status, bytes: b, json: r.headers.get('content-type') === 'application/json' ? JSON.parse(b) : null };
 };
-let n = 0;
-async function person(name) {
-  const phone = `+9198200${String(++n).padStart(5, '0')}`, { json } = await call('/v1/auth/start', { method: 'POST', body: { phone } });
-  const me = (await call('/v1/auth/verify', { method: 'POST', body: { phone, code: json.code } })).json;
-  await call('/v1/me', { method: 'PUT', as: me, body: { name } });
-  return { ...me, phone };
-}
-async function pair(a, b) { const { json } = await call('/v1/friends/invite', { method: 'POST', as: a }); return call('/v1/friends/join', { method: 'POST', as: b, body: json }); }
-const desk = { 'x-admin': 'desk' };
-const event = async () => (await call('/admin/events', { method: 'POST', headers: desk, body: { title: 'Fest', place: 'Quad', lat: 19, lon: 72.8, radius: 300, starts: new Date(clock - 3.6e6).toISOString(), ends: new Date(clock + 3.6e6).toISOString() } })).json.id;
-const shoot = (as, e, o = {}) => call(`/v1/events/${e}/photos/${o.id ?? randomUUID()}`, { method: 'PUT', as, raw: o.raw ?? jpeg, headers: { 'x-taken': String(o.taken ?? clock), 'x-lat': String(o.lat ?? 19.001), 'x-lon': String(o.lon ?? 72.8) } });
+const signed = (as, method, path, value, { time = ++clock, card = as.card, path: other = path } = {}) => {
+  const body = value === undefined ? undefined : JSON.stringify(value);
+  const said = `papped-req-1|${method}|${other}|${time}|${sha(body ?? '').toString('hex')}`;
+  return call(path, { method, body, headers: { 'x-card': card.toString('base64'), 'x-time': String(time), 'x-sig': sign(null, Buffer.from(said), as.key).toString('base64') } });
+};
+const open = (p, ...doors) => signed(p, 'PUT', '/v1/box', { doors: doors.map((d) => sha(d).toString('base64')) });
+const leave = (to, door, bytes, letter = randomUUID()) =>
+  call(`/v1/box/${to.id}/${letter}`, { method: 'POST', body: bytes, headers: { 'x-door': door.toString('base64') } }).then((r) => ({ ...r, letter }));
+const files = () => readdirSync(join(dir, 'files'));
 
-before(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'papped-')); app = papped({ dir, secret: 's', admin: 'desk', dev: true, now: () => clock });
-  await new Promise((r) => app.server.listen(0, '127.0.0.1', r)); base = `http://127.0.0.1:${app.server.address().port}`;
+test('a friend leaves a parcel, it arrives whole, and the receipt comes back', async () => {
+  const k = person(), door = randomBytes(32), bytes = randomBytes(700_000);
+  assert.equal((await open(k, door)).status, 200);
+  const { status, letter } = await leave(k, door, bytes); assert.equal(status, 200);
+  assert.deepEqual((await signed(k, 'GET', '/v1/box')).json, [{ letter, size: 700_000 }]);
+  assert.ok((await signed(k, 'GET', `/v1/box/${letter}`)).bytes.equals(bytes));
+  const receipt = randomBytes(64).toString('base64');
+  assert.equal((await signed(k, 'DELETE', `/v1/box/${letter}`, { receipt })).status, 200);
+  assert.deepEqual((await call('/v1/receipts', { method: 'POST', body: JSON.stringify({ letters: [letter, randomUUID()] }) })).json, [{ letter, sig: receipt }]);
+  assert.deepEqual((await signed(k, 'GET', '/v1/box')).json, []); assert.deepEqual(files(), []);
 });
-after(async () => { await app.close(); rmSync(dir, { recursive: true }); });
-
-test('a number is one person, however often they sign in', async () => {
-  const a = await person('Riya'), { json } = await call('/v1/auth/start', { method: 'POST', body: { phone: a.phone } });
-  const again = (await call('/v1/auth/verify', { method: 'POST', body: { phone: a.phone, code: json.code } })).json;
-  assert.equal(again.id, a.id); assert.equal(again.known, true); assert.equal(again.name, 'Riya');
+test('strangers, old friends and unknown boxes all get the same shut door', async () => {
+  const k = person(), door = randomBytes(32), no = async (to, d) => { const r = await leave(to, d, 'x'); return [r.status, r.json.error]; };
+  await open(k, door); const a = await no(k, randomBytes(32)), b = await no(person(), door);
+  assert.deepEqual(a, [403, 'That door is shut']); assert.deepEqual(a, b);
+  await open(k); assert.deepEqual(await no(k, door), a);
+  assert.equal((await call(`/v1/box/${k.id}/${randomUUID()}`, { method: 'POST', body: 'x' })).status, 400);
 });
-test('a wrong code fails, and five wrong ones kill the right one', async () => {
-  const phone = '+919999900001', { json } = await call('/v1/auth/start', { method: 'POST', body: { phone } });
-  const wrong = json.code === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 5; i++) assert.equal((await call('/v1/auth/verify', { method: 'POST', body: { phone, code: wrong } })).status, 401);
-  assert.equal((await call('/v1/auth/verify', { method: 'POST', body: { phone, code: json.code } })).status, 401);
+test("nobody else can look in, take from, empty or close a box", async () => {
+  const k = person(), m = person(), door = randomBytes(32); await open(k, door); await open(m);
+  const { letter } = await leave(k, door, 'sealed');
+  for (const [method, path] of [['GET', '/v1/box'], ['GET', `/v1/box/${letter}`], ['DELETE', `/v1/box/${letter}`], ['DELETE', '/v1/box'], ['PUT', '/v1/box']]) {
+    assert.equal((await signed(m, method, path, method === 'GET' ? undefined : { doors: [] }, { card: k.card })).status, 401, `${method} with a stolen card`);
+    assert.equal((await call(path, { method })).status, 400, `${method} unsigned`);
+  }
+  assert.equal((await signed(m, 'GET', `/v1/box/${letter}`)).status, 404); assert.equal((await signed(m, 'DELETE', `/v1/box/${letter}`, {})).status, 404);
+  assert.equal((await signed(k, 'GET', '/v1/box')).json.length, 1);
+  // The other half of the card is part of the id too.
+  const half = Buffer.concat([m.card.subarray(0, 32), k.card.subarray(32)]);
+  assert.deepEqual((await signed(m, 'GET', '/v1/box', undefined, { card: half })).json, []);
 });
-test('a code expires', async () => {
-  const phone = '+919999900002', { json } = await call('/v1/auth/start', { method: 'POST', body: { phone } });
-  clock += 11 * 60_000; assert.equal((await call('/v1/auth/verify', { method: 'POST', body: { phone, code: json.code } })).status, 401);
+test('a signature only works for the request it was made for, and only for a few minutes', async () => {
+  const k = person(); await open(k);
+  assert.equal((await signed(k, 'GET', '/v1/box', undefined, { path: '/v1/box?wait=1' })).status, 401);
+  assert.equal((await signed(k, 'GET', '/v1/box', undefined, { time: clock - 301_000 })).status, 425);
+  assert.equal((await signed(k, 'GET', '/v1/box', undefined, { time: clock + 301_000 })).status, 425);
+  const same = clock + 5; assert.equal((await signed(k, 'PUT', '/v1/box', { doors: [] }, { time: same })).status, 200);
+  assert.equal((await signed(k, 'PUT', '/v1/box', { doors: [sha('old').toString('base64')] }, { time: same })).status, 409); clock = same;
 });
-test('numbers and tokens are never stored as they are', async () => {
-  const a = await person('Meera'), all = JSON.stringify([app.db.prepare('SELECT * FROM people').all(), app.db.prepare('SELECT * FROM sessions').all()]);
-  assert.ok(!all.includes(a.phone.slice(1))); assert.ok(!all.includes(a.token));
+test('waiting on the line gets the photo as soon as it lands', async () => {
+  const k = person(), door = randomBytes(32); await open(k, door);
+  const t = Date.now(), line = signed(k, 'GET', '/v1/box?wait=20'); await new Promise((r) => setTimeout(r, 150));
+  const { letter } = await leave(k, door, 'now'); assert.equal((await line).json[0].letter, letter); assert.ok(Date.now() - t < 2000);
+  await signed(k, 'DELETE', `/v1/box/${letter}`, {});
+  const s = Date.now(); assert.deepEqual((await signed(k, 'GET', '/v1/box?wait=1')).json, []); assert.ok(Date.now() - s >= 950);
 });
-test('outside test mode, no code is handed back', async () => {
-  const d = mkdtempSync(join(tmpdir(), 'papped-')), live = papped({ dir: d, secret: 's', admin: 'x' });
-  await new Promise((r) => live.server.listen(0, '127.0.0.1', r));
-  const r = await fetch(`http://127.0.0.1:${live.server.address().port}/v1/auth/start`, { method: 'POST', body: '{"phone":"+919820000000"}' });
-  assert.equal(r.status, 503); assert.ok(!('code' in await r.json())); await live.close(); rmSync(d, { recursive: true });
+test('the same letter twice is kept once, and the first one wins', async () => {
+  const k = person(), door = randomBytes(32), id = randomUUID(); await open(k, door);
+  const all = await Promise.all(Array.from({ length: 8 }, () => leave(k, door, 'first', id))); assert.ok(all.every((r) => r.status === 200));
+  assert.equal((await leave(k, door, 'second', id)).status, 200);
+  assert.equal((await signed(k, 'GET', '/v1/box')).json.length, 1); assert.equal(String((await signed(k, 'GET', `/v1/box/${id}`)).bytes), 'first');
+  await signed(k, 'DELETE', '/v1/box'); assert.deepEqual(files().length, app.db.prepare('SELECT count(*) AS n FROM parcels').get().n);
 });
-test('nothing works without signing in', async () => {
-  for (const p of ['/v1/me', '/v1/friends', '/v1/letters', '/v1/events', '/admin/queue']) assert.equal((await call(p)).status, 401, p);
+test('limits: size, one friend, one box, the whole disk', async () => {
+  const k = person(), a = randomBytes(32), b = randomBytes(32); await open(k, a, b);
+  const big = await leave(k, a, Buffer.alloc(Boxes.biggest + 1)).catch(() => ({ status: 413 })); assert.equal(big.status, 413);
+  assert.equal((await leave(k, a, '')).status, 400);
+  const keep = Boxes.perDoor; Boxes.perDoor = 3;
+  for (let i = 0; i < 3; i++) assert.equal((await leave(k, a, 'x')).status, 200);
+  assert.equal((await leave(k, a, 'x')).status, 507); assert.equal((await leave(k, b, 'x')).status, 200); Boxes.perDoor = keep;
+  const was = app.boxes.room, used = app.boxes.used; app.boxes.room = used + 10;
+  const r = await Promise.all(Array.from({ length: 6 }, () => leave(k, b, '12345'))); assert.equal(r.filter((x) => x.status === 200).length, 2);
+  app.boxes.room = was; await signed(k, 'DELETE', '/v1/box'); assert.equal(app.boxes.used, app.db.prepare('SELECT coalesce(sum(size),0) AS n FROM parcels').get().n);
 });
-test('a friend code works once', async () => {
-  const [a, b, c] = [await person('A'), await person('B'), await person('C')], { json } = await call('/v1/friends/invite', { method: 'POST', as: a });
-  assert.equal((await call('/v1/friends/join', { method: 'POST', as: b, body: json })).json.id, a.id);
-  assert.equal((await call('/v1/friends/join', { method: 'POST', as: c, body: json })).status, 404);
-  assert.deepEqual((await call('/v1/friends', { as: a })).json.map((f) => f.id), [b.id]);
+test('closing a box leaves nothing', async () => {
+  const k = person(), door = randomBytes(32); await open(k, door); await leave(k, door, 'gone');
+  assert.equal((await signed(k, 'DELETE', '/v1/box')).status, 200); assert.equal((await leave(k, door, 'x')).status, 403);
+  for (const t of ['boxes WHERE id', 'doors WHERE box', 'parcels WHERE box']) assert.equal(app.db.prepare(`SELECT count(*) AS n FROM ${t} = ?`).get(k.id).n, 0);
 });
-test('one side saying yes is not friendship', async () => {
-  const a = await person('A'), b = await person('B'); await call(`/v1/friends/${b.id}`, { method: 'PUT', as: a });
-  assert.deepEqual((await call('/v1/friends', { as: a })).json, []);
-  assert.equal((await call(`/v1/letters/${randomUUID()}/to/${b.id}`, { method: 'PUT', as: a, raw: jpeg })).status, 403);
+test('nonsense is turned away without breaking anything', async () => {
+  const k = person(); await open(k);
+  for (const p of ['/', '/v1', '/v1/box/../../etc/passwd', '/v1/box/%00', `/v1/box/${'a'.repeat(5000)}`, '/v1/people']) assert.ok([400, 404].includes((await call(p)).status), p);
+  for (const v of [null, [], 'x', { doors: 'x' }, { doors: [1] }, { doors: ['AAAA'] }, { doors: Array(2001).fill('A') }]) assert.equal((await signed(k, 'PUT', '/v1/box', v)).status, 400);
+  assert.equal((await call('/v1/receipts', { method: 'POST', body: '{"letters":["x"]}' })).status, 400);
+  assert.equal((await call('/v1/receipts', { method: 'POST', body: '{' })).status, 400);
+  assert.equal((await call('/health')).json.ok, true);
 });
-test('a letter arrives whole, only for them, and then it is gone', async () => {
-  const [a, b, c] = [await person('A'), await person('B'), await person('C')], id = randomUUID(); await pair(a, b);
-  assert.equal((await call(`/v1/letters/${id}/to/${b.id}`, { method: 'PUT', as: a, raw: jpeg })).status, 200);
-  assert.equal((await call(`/v1/letters/${id}`, { as: c })).status, 404);
-  assert.deepEqual((await call('/v1/letters', { as: b })).json, [{ id, from: a.id }]);
-  assert.ok((await call(`/v1/letters/${id}`, { as: b })).bytes.equals(jpeg));
-  await call(`/v1/letters/${id}`, { method: 'DELETE', as: b });
-  assert.deepEqual((await call('/v1/letters', { as: b })).json, []); assert.ok(!readdirSync(join(dir, 'files')).some((f) => f.includes(id)));
+test('it survives a restart, forgets after a month, and cleans up after a crash', async () => {
+  const k = person(), door = randomBytes(32); await open(k, door); const { letter } = await leave(k, door, 'still here');
+  await app.close(); await start(); assert.equal(String((await signed(k, 'GET', `/v1/box/${letter}`)).bytes), 'still here');
+  const stray = join(dir, 'files', 'stray.part'); writeFileSync(stray, 'x'); utimesSync(stray, 1, 1);
+  clock += Boxes.keep + 1000; await app.boxes.sweep(); assert.deepEqual((await signed(k, 'GET', '/v1/box')).json, []); assert.deepEqual(files(), []);
+  clock += Boxes.idle + 1000; await app.boxes.sweep(); assert.equal(app.db.prepare('SELECT count(*) AS n FROM boxes').get().n, 0);
 });
-test('blocking ends it in both directions', async () => {
-  const a = await person('A'), b = await person('B'); await pair(a, b); await call(`/v1/blocks/${a.id}`, { method: 'PUT', as: b });
-  assert.equal((await call(`/v1/letters/${randomUUID()}/to/${b.id}`, { method: 'PUT', as: a, raw: jpeg })).status, 403);
-  assert.equal((await pair(a, b)).status, 404);
+test('the database never holds a door that works', async () => {
+  const k = person(), door = randomBytes(32); await open(k, door); await leave(k, door, 'x');
+  app.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); assert.equal(readFileSync(join(dir, 'boxes.db')).includes(door), false);
 });
-test('you had to be there, while it was on, with a photo', async () => {
-  const a = await person('A'), e = await event();
-  assert.equal((await shoot(a, e, { lat: 19.02 })).status, 403); assert.equal((await shoot(a, e, { taken: clock - 7.2e6 })).status, 403);
-  assert.equal((await shoot(a, e, { raw: Buffer.from('hello there') })).status, 400); assert.equal((await shoot(a, e, { lat: 'x' })).status, 400);
-  assert.equal((await shoot(a, e)).status, 200);
-});
-test('a new account waits for a person, then is trusted', async () => {
-  const a = await person('A'), b = await person('B'), e = await event(), ids = [randomUUID(), randomUUID(), randomUUID()];
-  for (const id of ids) assert.equal((await shoot(a, e, { id })).json.state, 'waiting');
-  assert.equal((await call(`/v1/events/${e}`, { as: b })).json.length, 0); assert.equal((await call(`/v1/photos/${ids[0]}`, { as: b })).status, 404);
-  for (const id of ids) await call(`/admin/photos/${id}/keep`, { method: 'POST', headers: desk });
-  assert.equal((await call(`/v1/events/${e}`, { as: b })).json.length, 3); assert.equal((await shoot(a, e)).json.state, 'up');
-});
-test('ten each', async () => {
-  const a = await person('A'), e = await event(); for (let i = 0; i < 10; i++) assert.equal((await shoot(a, e)).status, 200);
-  assert.equal((await shoot(a, e)).status, 403);
-});
-test('"that is me" takes it down at once and tells the desk', async () => {
-  const a = await person('A'), b = await person('B'), e = await event(), id = randomUUID(); await shoot(a, e, { id }); await call(`/admin/photos/${id}/keep`, { method: 'POST', headers: desk });
-  await call(`/v1/photos/${id}/takedown`, { method: 'POST', as: b }); assert.equal((await call(`/v1/events/${e}`, { as: b })).json.length, 0);
-  assert.ok((await call('/admin/queue', { headers: desk })).json.reports.some((r) => r.about === id));
-});
-test("you can't remove someone else's photo as if it were yours", async () => {
-  const a = await person('A'), b = await person('B'), e = await event(), id = randomUUID(); await shoot(a, e, { id });
-  assert.equal((await call(`/v1/photos/${id}`, { method: 'DELETE', as: b })).status, 404); assert.equal((await call(`/v1/photos/${id}`, { method: 'DELETE', as: a })).status, 200);
-});
-test('deleting an account deletes everything', async () => {
-  const a = await person('A'), b = await person('B'), e = await event(), id = randomUUID(), l = randomUUID(); await pair(a, b); await shoot(a, e, { id }); await call(`/v1/letters/${l}/to/${b.id}`, { method: 'PUT', as: a, raw: jpeg });
-  assert.equal((await call('/v1/me', { method: 'DELETE', as: a })).status, 200); assert.equal((await call('/v1/me', { as: a })).status, 401);
-  assert.deepEqual((await call('/v1/letters', { as: b })).json, []); assert.ok(!readdirSync(join(dir, 'files')).some((f) => f.includes(id) || f.includes(l)));
-});
-test('too much is refused', async () => { const a = await person('A'), e = await event(); assert.equal((await shoot(a, e, { raw: Buffer.concat([jpeg, Buffer.alloc(6_000_001)]) }).catch(() => ({ status: 413 }))).status, 413); });
