@@ -1,13 +1,22 @@
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, stat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
-/** Bytes on disk, named by an id we made or checked. */
+/** Bytes on disk, named by an id we made. */
 export class Files {
   constructor(dir) { this.dir = join(dir, 'files'); }
   async write(id, bytes) {
-    const t = join(this.dir, `${id}.part`);
-    await writeFile(t, bytes, { mode: 0o600 }); await rename(t, join(this.dir, id));
+    const t = join(this.dir, `${id}.part`), f = await open(t, 'w', 0o600);
+    try { await f.writeFile(bytes); await f.sync(); } finally { await f.close(); }
+    await rename(t, join(this.dir, id));
   }
   read(id) { return readFile(join(this.dir, id)); }
   erase(id) { return rm(join(this.dir, id), { force: true }); }
+  /** Removes files nothing points to. An hour's grace, so an upload in progress is left alone. */
+  async strays(known) {
+    for (const f of await readdir(this.dir)) {
+      if (known.has(f)) continue;
+      const s = await stat(join(this.dir, f)).catch(() => null);
+      if (s && Date.now() - s.mtimeMs > 3_600_000) await this.erase(f);
+    }
+  }
 }

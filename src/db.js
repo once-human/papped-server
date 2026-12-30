@@ -2,51 +2,27 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Opens the database and creates anything missing. Photos live beside it as files. */
+/** Opens the database and creates anything missing. The sealed parcels live beside it as files. */
 export function openDb(dir) {
   mkdirSync(join(dir, 'files'), { recursive: true });
-  const db = new DatabaseSync(join(dir, 'papped.db'));
+  const db = new DatabaseSync(join(dir, 'boxes.db'));
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
     PRAGMA foreign_keys = ON;
-    CREATE TABLE IF NOT EXISTS people (
-      id TEXT PRIMARY KEY, phone TEXT UNIQUE NOT NULL, name TEXT NOT NULL, joined INTEGER NOT NULL
+    -- A box belongs to whoever holds the secret key its id was made from. No names, no phone numbers.
+    CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, stamp INTEGER NOT NULL, seen INTEGER NOT NULL);
+    -- One door per friend, kept scrambled. Knowing the door is what lets a friend leave something.
+    CREATE TABLE IF NOT EXISTS doors (
+      box TEXT NOT NULL REFERENCES boxes ON DELETE CASCADE, door BLOB NOT NULL, PRIMARY KEY (box, door)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS parcels (
+      box TEXT NOT NULL REFERENCES boxes ON DELETE CASCADE, letter TEXT NOT NULL, file TEXT NOT NULL, door BLOB NOT NULL,
+      size INTEGER NOT NULL, left INTEGER NOT NULL, PRIMARY KEY (box, letter)
     );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people ON DELETE CASCADE, made INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS codes (
-      phone TEXT PRIMARY KEY, code TEXT NOT NULL, until INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS friends (
-      a TEXT NOT NULL REFERENCES people ON DELETE CASCADE, b TEXT NOT NULL REFERENCES people ON DELETE CASCADE,
-      PRIMARY KEY (a, b)
-    );
-    CREATE TABLE IF NOT EXISTS invites (
-      code TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people ON DELETE CASCADE, until INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS blocks (
-      a TEXT NOT NULL REFERENCES people ON DELETE CASCADE, b TEXT NOT NULL REFERENCES people ON DELETE CASCADE,
-      PRIMARY KEY (a, b)
-    );
-    CREATE TABLE IF NOT EXISTS letters (
-      id TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES people ON DELETE CASCADE,
-      receiver TEXT NOT NULL REFERENCES people ON DELETE CASCADE, sent INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS events (
-      id TEXT PRIMARY KEY, title TEXT NOT NULL, place TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
-      radius REAL NOT NULL, starts INTEGER NOT NULL, ends INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS photos (
-      id TEXT PRIMARY KEY, event TEXT NOT NULL REFERENCES events ON DELETE CASCADE,
-      person TEXT NOT NULL REFERENCES people ON DELETE CASCADE, taken INTEGER NOT NULL, state TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS reports (
-      id INTEGER PRIMARY KEY, person TEXT, about TEXT NOT NULL, reason TEXT NOT NULL, made INTEGER NOT NULL,
-      closed INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS letters_receiver ON letters (receiver);
-    CREATE INDEX IF NOT EXISTS photos_event ON photos (event, taken);
+    CREATE TABLE IF NOT EXISTS receipts (letter TEXT PRIMARY KEY, sig BLOB NOT NULL, made INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS parcels_left ON parcels (left);
+    CREATE INDEX IF NOT EXISTS receipts_made ON receipts (made);
   `);
   return db;
 }

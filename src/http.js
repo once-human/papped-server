@@ -13,18 +13,11 @@ export async function readBody(req, limit) {
   return Buffer.concat(parts);
 }
 
-export async function readJson(req) {
-  const b = await readBody(req, 16_384);
+export function json(b) {
   let v;
   try { v = b.length ? JSON.parse(b) : {}; } catch { throw new Refusal(400, 'Not JSON'); }
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Refusal(400, 'Not an object');
   return v;
-}
-
-export function text(v, max, what) {
-  const t = typeof v === 'string' ? v.trim() : '';
-  if (!t || t.length > max) throw new Refusal(400, `${what} is missing or too long`);
-  return t;
 }
 
 /** Only ids shaped like ours ever reach the database or the disk. */
