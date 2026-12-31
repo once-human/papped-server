@@ -180,6 +180,11 @@ test('usernames: one each, no pretending to be us', async () => {
   assert.deepEqual((await signed(b, 'GET', '/v1/free/aisha')).json, { free: false }); assert.deepEqual((await signed(b, 'GET', '/v1/free/riya_2')).json, { free: true });
   const f = (await signed(b, 'GET', '/v1/people/aisha')).json; assert.equal(f.id, a.id); assert.equal(f.card, a.card.toString('base64'));
   assert.deepEqual(Object.keys(f).sort(), ['card', 'id', 'name', 'papped', 'portrait', 'username']);
+  // Strangers see a picture only for as long as you say so.
+  assert.equal(f.portrait, false); assert.equal((await signed(a, 'PUT', '/v1/me/portrait', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]))).status, 200);
+  assert.equal((await signed(b, 'GET', '/v1/people/aisha')).json.portrait, true); assert.equal((await signed(b, 'GET', `/v1/face/${a.id}`)).status, 200);
+  for (let i = 0; i < 2; i++) assert.equal((await signed(a, 'DELETE', '/v1/me/portrait')).status, 200);
+  assert.equal((await signed(b, 'GET', '/v1/people/aisha')).json.portrait, false); assert.equal((await signed(b, 'GET', `/v1/face/${a.id}`)).status, 404);
   assert.equal((await signed(b, 'GET', '/v1/people/nobody')).status, 404); assert.equal((await signed(b, 'GET', '/v1/people/%ZZ')).status, 400);
   const two = await Promise.all([a, b].map((p) => signed(p, 'PUT', '/v1/me', { username: 'same.name' }))); assert.deepEqual(two.map((r) => r.status).sort(), [200, 409]);
 });

@@ -30,6 +30,7 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
     ['PUT', '/v1/me', (me, _, b) => people.change(me, json(b))],
     ['DELETE', '/v1/me', (me) => people.leave(me)],
     ['PUT', '/v1/me/portrait', (me, _, b) => people.portrait(me, b), 700_000],
+    ['DELETE', '/v1/me/portrait', (me) => people.bare(me)],
     ['GET', '/v1/free/([^/]{1,40})', (me, [u]) => people.available(me, u)],
     ['GET', '/v1/people/([^/]{1,40})', (me, [u]) => people.find(me, u)],
     ['GET', `/v1/face/${ID}`, (me, [id]) => people.face(me, id)],

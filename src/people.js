@@ -84,13 +84,18 @@ export class People {
   }
   #free(u) { return !TAKEN.has(u) && !this.db.prepare('SELECT 1 FROM people WHERE username = ?').get(u); }
   available(me, u) { this.limiter.hit(`free:${me.id}`, 200, 60 * MINUTE); return { free: this.#free(username(u)) }; }
-  /** The one photo strangers see. The app only takes it during the live face check. */
+  /** The picture somebody chose to show people who aren't friends yet. The photo from the face check never comes here. */
   async portrait(me, bytes) {
     const p = this.#row(me.id); if (!p?.phone || p.banned) throw new Refusal(403, 'Prove your number first');
     if (bytes.length > 600_000 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Refusal(400, 'Not a photo');
     this.limiter.hit(`portrait:${me.id}`, 10, DAY);
     const file = randomUUID(); await this.files.write(file, bytes);
     this.db.prepare('UPDATE people SET portrait = ? WHERE id = ?').run(file, me.id); if (p.portrait) await this.files.erase(p.portrait);
+  }
+
+  async bare(me) {
+    const p = this.#row(me.id); if (!p?.portrait) return;
+    this.db.prepare('UPDATE people SET portrait = NULL WHERE id = ?').run(me.id); await this.files.erase(p.portrait);
   }
 
   // MARK: Finding each other

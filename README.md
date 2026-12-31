@@ -14,7 +14,7 @@ Accounts, usernames, and a place to leave sealed photos and chats until friends 
 - **Sealed.** Posts, comments and chats are locked on the phone. A photo is stored once.
 - **30 days.** Chats stay, locked, for 30 days after delivery, so a new phone can catch up.
 
-It can see usernames, names, live photos, how many people have papped someone, who sends a friend request to whom, when phones connect, how big things are, and internet addresses.
+It can see usernames, names, the picture of anyone who lets strangers see it, how many people have papped someone, who sends a friend request to whom, when phones connect, how big things are, and internet addresses.
 
 ## Settings
 
