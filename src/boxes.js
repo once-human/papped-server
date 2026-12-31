@@ -8,6 +8,7 @@ const DAY = 86_400_000;
 export class Boxes {
   static biggest = 12_200_000; // The app's own limit, plus its wrapping.
   static perDoor = 200;        // One friend can't fill a box for everybody else.
+  static perDoorSize = 60_000_000;
   static perBox = 300_000_000;
   static keep = 30 * DAY;
   #waiting = new Map();
@@ -47,14 +48,15 @@ export class Boxes {
     const file = randomUUID();
     try {
       await this.files.write(file, bytes);
-      const full = this.db.prepare('SELECT coalesce(sum(size), 0) AS size, coalesce(sum(door = ?2 AND taken IS NULL), 0) AS mine FROM parcels WHERE box = ?1').get(box, door);
-      if (full.size + bytes.length > Boxes.perBox || full.mine >= Boxes.perDoor) throw new Refusal(507, 'Their box is full');
+      // Only what hasn't been collected can fill a box.
+      const full = this.db.prepare('SELECT coalesce(sum(size), 0) AS size, coalesce(sum(door = ?2), 0) AS mine, coalesce(sum(size * (door = ?2)), 0) AS mineSize FROM parcels WHERE box = ?1 AND taken IS NULL').get(box, door);
+      if (full.size + bytes.length > Boxes.perBox || full.mine >= Boxes.perDoor || full.mineSize + bytes.length > Boxes.perDoorSize) throw new Refusal(507, 'Their box is full');
       if (!this.db.prepare('SELECT 1 FROM doors WHERE box = ? AND door = ?').get(box, door)) throw new Refusal(403, 'That door is shut');
       const put = this.db.prepare('INSERT OR IGNORE INTO parcels (box, letter, file, door, size, left) VALUES (?, ?, ?, ?, ?, ?)')
         .run(box, letter, file, door, bytes.length, this.now());
       if (!put.changes) { this.disk.free(bytes.length); await this.files.erase(file); return; }
     } catch (e) { this.disk.free(bytes.length); await this.files.erase(file); throw e; }
-    this.wake(box);
+    this.wake(box); await this.#trim(box);
   }
   wake(box) { for (const w of [...(this.#waiting.get(box) ?? [])]) w(); }
 
@@ -100,6 +102,13 @@ export class Boxes {
   async #drop(list) {
     const cut = this.db.prepare('DELETE FROM parcels WHERE box = ? AND letter = ?');
     for (const p of list) if (cut.run(p.box, p.letter).changes) { this.disk.free(p.size); await this.files.erase(p.file); }
+  }
+  /** Too much in one box: the oldest chats already collected make way. */
+  async #trim(box) {
+    let over = this.db.prepare('SELECT coalesce(sum(size), 0) AS n FROM parcels WHERE box = ?').get(box).n - Boxes.perBox; if (over <= 0) return;
+    const go = [];
+    for (const p of this.db.prepare('SELECT box, letter, file, size FROM parcels WHERE box = ? AND taken IS NOT NULL ORDER BY left, letter').iterate(box)) { go.push(p); if ((over -= p.size) <= 0) break; }
+    await this.#drop(go);
   }
   /** Leaves nothing behind. */
   async close(me) {
