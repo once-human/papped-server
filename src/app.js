@@ -15,7 +15,7 @@ const same = (a, b) => timingSafeEqual(sha(String(a ?? '')), sha(String(b ?? '')
 export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, proxied = false, number = '', hook = '', open = false }) {
   if (!secret) throw new Error('A secret is needed to scramble phone numbers');
   const db = openDb(dir), limiter = new Limiter(now), files = new Files(dir);
-  const used = db.prepare('SELECT (SELECT coalesce(sum(size), 0) FROM parcels) + (SELECT coalesce(sum(size), 0) FROM blobs) AS n').get().n;
+  const used = db.prepare('SELECT (SELECT coalesce(sum(size), 0) FROM parcels) + (SELECT coalesce(sum(size), 0) FROM blobs) + (SELECT coalesce(sum(size), 0) FROM taken WHERE file IS NOT NULL) AS n').get().n;
   const disk = new Disk(room, used), boxes = new Boxes({ db, files, now, disk }), here = new Here({ now });
   const people = new People({ db, files, disk, boxes, limiter, now, secret, number, open });
 
@@ -37,11 +37,14 @@ export function papped({ dir, secret, now = Date.now, room = 5_000_000_000, prox
     ['GET', '/v1/asks', (me) => people.asks(me)],
     ['PUT', `/v1/asks/${ID}`, (me, [id]) => people.ask(me, id)],
     ['DELETE', `/v1/asks/${ID}`, (me, [id]) => people.answered(me, id)],
+    ['PUT', `/v1/blocks/${ID}`, (me, [id]) => people.block(me, id)],
+    ['DELETE', `/v1/blocks/${ID}`, (me, [id]) => people.unblock(me, id)],
     ['POST', '/v1/papped', (me, _, b) => people.papped(me, json(b))],
     ['PUT', `/v1/blob/${BLOB}`, (me, [id], b) => people.put(me, id, b), Boxes.biggest],
     ['DELETE', `/v1/blob/${BLOB}`, (me, [id]) => people.cut(me, id)],
+    ['GET', '/v1/taken', (me, _, __, ___, url) => people.taken(me, url.searchParams.get('since'))],
     ['PUT', '/v1/vault', (me, _, b) => people.lock(me, b), Boxes.biggest],
-    ['GET', '/v1/vault', (me) => people.vault(me)],
+    ['GET', '/v1/vault', (me, _, __, ___, url) => people.vault(me, url.searchParams.has('before'))],
     ['POST', '/v1/reports', (me, _, b) => people.report(me, json(b)), 6_000_000],
     ['PUT', '/v1/box', (me, _, b) => { people.member(me); return boxes.open(me, json(b)); }],
     ['GET', '/v1/box', (me, _, __, ___, url, gone) => (url.searchParams.has('all') ? boxes.all(me, url.searchParams.get('after')) : boxes.look(me, Number(url.searchParams.get('wait')), gone))],

@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createDecipheriv, createHash, createPublicKey, verify } from 'node:crypto';
 import { Refusal } from './http.js';
 
 const PREFIX = Buffer.from('302a300506032b6570032100', 'hex'); // What Node wants in front of a bare Ed25519 key.
@@ -13,6 +13,14 @@ export function base64(v, length, what) {
 /** Whether the owner of this card signed these words. */
 export function wrote(card, words, sig) {
   try { return verify(null, Buffer.from(words), createPublicKey({ key: Buffer.concat([PREFIX, Buffer.from(card).subarray(0, 32)]), format: 'der', type: 'spki' }), sig); } catch { return false; }
+}
+
+/** Opens a locked photo with the key somebody showed us, or gives back nothing. Laid out as nonce, photo, tag, and tied to its id. */
+export function unlock(id, key, sealed) {
+  try {
+    const d = createDecipheriv('chacha20-poly1305', key, sealed.subarray(0, 12), { authTagLength: 16 });
+    d.setAAD(Buffer.from(id)); d.setAuthTag(sealed.subarray(-16)); return Buffer.concat([d.update(sealed.subarray(12, -16)), d.final()]);
+  } catch { return null; }
 }
 
 /**
