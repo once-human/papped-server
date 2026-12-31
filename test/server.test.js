@@ -4,9 +4,10 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { createCipheriv, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { papped } from '../src/app.js';
 import { Boxes } from '../src/boxes.js';
+import { People } from '../src/people.js';
 import { sha } from '../src/keys.js';
 
 let app, base, dir, clock = Date.parse('2027-01-02T20:00:00Z');
@@ -45,6 +46,19 @@ const put = (p, ...doors) => signed(p, 'PUT', '/v1/box', { doors: doors.map((d) 
 const leave = (to, door, bytes, letter = randomUUID()) =>
   call(`/v1/box/${to.id}/${letter}`, { method: 'POST', body: bytes, headers: { 'x-door': door.toString('base64') } }).then((r) => ({ ...r, letter }));
 const files = () => readdirSync(join(dir, 'files'));
+const desk = (...x) => execFileSync(process.execPath, ['src/desk.js', ...x], { env: { ...process.env, PAPPED_DATA: dir }, encoding: 'utf8' });
+/** Locks and stores a photo the way the app does. */
+const lend = async (p, photo) => {
+  const id = randomBytes(32).toString('hex'), key = randomBytes(32), nonce = randomBytes(12), c = createCipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
+  c.setAAD(Buffer.from(id)); const sealed = Buffer.concat([nonce, c.update(photo), c.final(), c.getAuthTag()]);
+  assert.equal((await signed(p, 'PUT', `/v1/blob/${id}`, sealed)).status, 200); return { id, key: key.toString('base64'), sealed };
+};
+/** Reports a photo with proof, and gives back the answer with the report's number. */
+const report = async (by, about, b, reason, more = {}) => {
+  const r = await signed(by, 'POST', '/v1/reports', { about: about.id, reason, blob: b.id, key: b.key, ...more });
+  return { ...r, number: String(app.db.prepare('SELECT max(id) AS n FROM reports').get().n) };
+};
+const up = async (b) => (await call(`/v1/blob/${b.id}`)).status;
 
 test('a friend leaves a parcel, it arrives whole, and the receipt comes back', async () => {
   const k = person(), door = randomBytes(32), bytes = randomBytes(700_000);
@@ -188,6 +202,40 @@ test('usernames: one each, no pretending to be us', async () => {
   assert.equal((await signed(b, 'GET', '/v1/people/nobody')).status, 404); assert.equal((await signed(b, 'GET', '/v1/people/%ZZ')).status, 400);
   const two = await Promise.all([a, b].map((p) => signed(p, 'PUT', '/v1/me', { username: 'same.name' }))); assert.deepEqual(two.map((r) => r.status).sort(), [200, 409]);
 });
+test('a wrong username says what is wrong with it', async () => {
+  const a = await member(), say = async (u) => (await signed(a, 'PUT', '/v1/me', { username: u })).json.error;
+  for (const u of ['ab', 'x'.repeat(21), 'a b', 'ai\u0455ha', '']) assert.equal(await say(u), 'Use 3 to 20 letters, numbers, dots or underscores.', u);
+  for (const u of ['.abc', '_abc', 'abc.', 'a..b']) assert.equal(await say(u), "Start with a letter or number. No double dots, and don't end with one.", u);
+  for (const u of ['abc_', 'a.b', 'a__b', '9ab', 'y'.repeat(20)]) assert.equal((await signed(a, 'GET', `/v1/free/${u}`)).status, 200, u);
+});
+test('someone you block finds nobody, and nothing tells them why', async () => {
+  const a = await member('blocker'), b = await member('blocked'), c = await member('bystander'), block = (m, p = b) => signed(a, m, `/v1/blocks/${p.id}`); await open(a);
+  await signed(a, 'PUT', '/v1/me/portrait', Buffer.from([0xff, 0xd8, 1])); const same = (x, y) => assert.deepEqual([x.status, x.json], [y.status, y.json]);
+  await signed(b, 'PUT', `/v1/asks/${a.id}`); await signed(a, 'PUT', `/v1/asks/${b.id}`); const fine = await signed(c, 'PUT', `/v1/asks/${a.id}`);
+  for (let i = 0; i < 2; i++) assert.equal((await block('PUT')).status, 200);
+  const left = (await signed(a, 'GET', '/v1/asks')).json.map((p) => p.id); assert.deepEqual(left, [c.id]); assert.deepEqual((await signed(b, 'GET', '/v1/asks')).json, []);
+  same(await signed(b, 'GET', '/v1/people/blocker'), await signed(b, 'GET', '/v1/people/nobody')); same(await signed(b, 'GET', `/v1/face/${a.id}`), await signed(b, 'GET', `/v1/face/${c.id}`));
+  same(await signed(b, 'PUT', `/v1/asks/${a.id}`), fine); assert.equal((await signed(a, 'GET', '/v1/asks')).json.length, 1);
+  assert.equal((await signed(c, 'GET', '/v1/people/blocker')).status, 200); assert.equal((await signed(c, 'GET', `/v1/face/${a.id}`)).status, 200);
+  // Leaving and coming back with the same key doesn't undo it.
+  await signed(b, 'DELETE', '/v1/me'); await join_(b, b.phone); assert.equal((await signed(b, 'GET', '/v1/people/blocker')).status, 404);
+  assert.equal((await block('DELETE')).status, 200); assert.equal((await signed(b, 'GET', '/v1/people/blocker')).status, 200); assert.equal((await signed(b, 'GET', `/v1/face/${a.id}`)).status, 200);
+  assert.equal((await block('PUT', a)).status, 400); same(await block('PUT', person()), await block('PUT')); assert.equal((await signed(person(), 'PUT', `/v1/blocks/${a.id}`)).status, 403);
+  await signed(a, 'DELETE', '/v1/me'); assert.equal(app.db.prepare('SELECT count(*) AS n FROM blocks').get().n, 0);
+});
+test('collected chats never fill a box, and the oldest of them make way', async () => {
+  const k = person(), a = randomBytes(32), b = randomBytes(32), was = [Boxes.perBox, Boxes.perDoorSize], all = async () => (await signed(k, 'GET', '/v1/box?all=1')).json.map((p) => p.letter).sort();
+  const ten = async (d) => { clock += 10; return leave(k, d, randomBytes(10)); }, got = (l) => signed(k, 'DELETE', `/v1/box/${l.letter}`, { keep: true }); await open(k, a, b);
+  try {
+    Boxes.perBox = 30; Boxes.perDoorSize = 20;
+    const one = await ten(a), two = await ten(a); assert.equal((await ten(a)).status, 507, 'one friend, too much'); const three = await ten(b); assert.equal(three.status, 200);
+    assert.equal((await ten(b)).status, 507, 'nothing collected yet, so nothing makes way'); assert.equal((await all()).length, 3);
+    await got(two); await got(one); const four = await ten(a); assert.equal(four.status, 200); assert.deepEqual(await all(), [two, three, four].map((l) => l.letter).sort());
+    assert.equal((await ten(a)).status, 200); assert.equal((await all()).includes(two.letter), false); assert.equal((await ten(b)).status, 507);
+    assert.equal((await signed(k, 'GET', '/v1/box')).json.length, 3); assert.equal(app.db.prepare('SELECT sum(size) AS n FROM parcels WHERE box = ?').get(k.id).n, 30);
+  } finally { [Boxes.perBox, Boxes.perDoorSize] = was; }
+  const used = app.disk.used, n = files().length; await signed(k, 'DELETE', '/v1/me'); assert.equal(app.disk.used, used - 30); assert.equal(files().length, n - 3);
+});
 test('asking to be friends wakes the other phone', async () => {
   const a = await member('asker'), b = await member('asked'); await open(b);
   const line = signed(b, 'GET', '/v1/box?wait=10'), t = Date.now(); await new Promise((r) => setTimeout(r, 120));
@@ -216,6 +264,16 @@ test('the locked backup keeps the newest', async () => {
   assert.equal((await signed(a, 'PUT', '/v1/vault', Buffer.from('new'), { time: t })).status, 200); assert.equal((await signed(a, 'PUT', '/v1/vault', Buffer.from('old'), { time: t - 10 })).status, 409);
   assert.equal(String((await signed(a, 'GET', '/v1/vault')).bytes), 'new'); clock = t;
 });
+test('the backup before the newest is kept for a month', async () => {
+  const a = await member(), n = files().length, save = (v) => signed(a, 'PUT', '/v1/vault', Buffer.from(v)), before = () => signed(a, 'GET', '/v1/vault?before=1');
+  await save('one'); assert.equal((await before()).status, 404); await save('two'); assert.equal(String((await before()).bytes), 'one');
+  await save('bad'); assert.equal(String((await before()).bytes), 'one', 'bad ones in a row leave the good one');
+  await save('two'); clock += 25 * 3600_000; await save('three'); assert.equal(String((await before()).bytes), 'two'); assert.equal(String((await signed(a, 'GET', '/v1/vault')).bytes), 'three'); assert.equal(files().length, n + 2);
+  await Promise.all(['four', 'five', 'six'].map(save)); assert.equal(files().length, n + 2, 'many at once leave nothing lying around');
+  clock += People.before - 5000; await app.people.sweep(); assert.equal((await before()).status, 200);
+  clock += 10_000; await app.people.sweep(); assert.equal((await before()).status, 404); assert.equal((await signed(a, 'GET', '/v1/vault')).status, 200); assert.equal(files().length, n + 1);
+  await save('seven'); await signed(a, 'DELETE', '/v1/me'); assert.equal(files().length, n);
+});
 test('chats stay a month after they arrive, everything else goes at once', async () => {
   const k = await member(), door = randomBytes(32); await open(k, door); const { letter } = await leave(k, door, 'hi');
   await signed(k, 'DELETE', `/v1/box/${letter}`, { keep: true }); assert.deepEqual((await signed(k, 'GET', '/v1/box')).json, []);
@@ -227,11 +285,62 @@ test('chats stay a month after they arrive, everything else goes at once', async
 test('a reported photo reaches the desk, and a banned number stays out', async () => {
   const a = await member('victim'), m = await member('mallory'), door = randomBytes(32); await open(m, door);
   assert.equal((await signed(a, 'POST', '/v1/reports', { about: m.id, reason: 'fake', words: 'not her', photo: Buffer.from('jpeg').toString('base64') })).status, 200);
-  const desk = (...x) => execFileSync(process.execPath, ['src/desk.js', ...x], { env: { ...process.env, PAPPED_DATA: dir }, encoding: 'utf8' });
   assert.match(desk('reports'), new RegExp(`fake  about ${m.id}  \\(photo\\)`)); const out = join(dir, 'r.jpg'); desk('photo', '1', out); assert.equal(readFileSync(out, 'utf8'), 'jpeg');
   desk('ban', m.id); assert.match(desk('close', '1'), /Closed/); assert.equal((await signed(a, 'GET', '/v1/people/mallory')).status, 404); assert.equal((await leave(m, door, 'x')).status, 403);
   assert.equal((await signed(m, 'POST', '/v1/start')).status, 403); assert.equal((await signed(m, 'PUT', '/v1/box', { doors: [] })).status, 403);
   await signed(m, 'DELETE', '/v1/me'); const n = person(), s = (await signed(n, 'POST', '/v1/start')).json; assert.deepEqual((await text(m.phone, s.text)).json, { ok: false });
+});
+test('a proven report hides a photo at once, and the desk can put it back', async () => {
+  const a = await member(), m = await member(), b = await lend(m, Buffer.from('jpeg')), t0 = (await signed(a, 'GET', '/v1/taken')).json.now, used = app.disk.used;
+  const taken = async (since = t0) => { const { taken, back } = (await signed(a, 'GET', `/v1/taken?since=${since}`)).json; return { taken, back }; };
+  // Anything that isn't proof is still a report, but hides nothing.
+  for (const [who, blob, key, why] of [[a, b.id, b.key, 'somebody else put it there'], [m, b.id, randomBytes(32).toString('base64'), 'wrong key'], [m, b.id, 'x', 'no key'], [m, 'f'.repeat(64), b.key, 'no such photo'], [m, '../secret.key', b.key, 'nonsense']])
+    assert.deepEqual((await report(a, who, { id: blob, key }, 'sexual')).json, { ok: true, hidden: false }, why);
+  assert.deepEqual((await report(a, m, b, 'hate')).json, { ok: true, hidden: false }); assert.equal(await up(b), 200);
+  const r = await report(a, m, b, 'consent', { kind: 'post', words: 'no\u001b[2J\nway', photo: Buffer.from('a lie').toString('base64') }); assert.deepEqual(r.json, { ok: true, hidden: true });
+  assert.equal(await up(b), 404); assert.deepEqual(await taken(), { taken: [b.id], back: [] }); assert.deepEqual(await taken(clock + 1e6), { taken: [], back: [] });
+  // Sending it again or deleting somebody else's doesn't bring it back.
+  await signed(m, 'PUT', `/v1/blob/${b.id}`, b.sealed); assert.equal(await up(b), 404); assert.equal(app.disk.used, used);
+  assert.match(desk('reports'), new RegExp(`#${r.number}  .*consent  about ${m.id}  post  \\(photo\\)  hidden\\n    no \\[2J way`)); assert.match(desk('close', r.number), /still hidden/);
+  const out = join(dir, 'p.jpg'); desk('photo', r.number, out); assert.equal(readFileSync(out, 'utf8'), 'jpeg', 'the real photo, not what the reporter says it was');
+  assert.equal(files().filter((f) => readFileSync(join(dir, 'files', f)).includes('a lie')).length, 0);
+  // It survives a restart and the sweep, then goes back.
+  await app.close(); await start(); assert.equal(app.disk.used, used); await app.people.sweep(); assert.match(desk('restore', r.number), /Back/); assert.equal(await up(b), 200);
+  assert.deepEqual(await taken(0), { taken: [], back: [b.id] }); assert.match(desk('restore', r.number), /Nothing hidden/); assert.ok(!desk('reports').includes(`#${r.number} `));
+  // Hidden again and removed for good.
+  const s = await report(await member(), m, b, 'sexual'); assert.equal(s.json.hidden, true); assert.match(desk('remove', s.number), /Gone for good/); assert.equal(await up(b), 404);
+  assert.deepEqual(await taken(0), { taken: [b.id], back: [] }); assert.match(desk('restore', s.number), /Nothing hidden/);
+  for (const v of [{ reason: 'boring' }, { kind: 'poem' }, { reason: '' }]) assert.equal((await signed(a, 'POST', '/v1/reports', { about: m.id, reason: 'fake', ...v })).status, 400);
+  for (const reason of ['pretend', 'threat']) assert.equal((await signed(a, 'POST', '/v1/reports', { about: m.id, reason, kind: 'account' })).status, 200);
+  assert.equal((await signed(a, 'GET', '/v1/taken?since=x')).status, 400); assert.equal((await call('/v1/taken')).status, 400);
+});
+test('a hidden photo its owner deletes stays for the desk, then goes', async () => {
+  const a = await member(), m = await member(), [x, y, z] = await Promise.all(['x', 'y', 'z'].map((v) => lend(m, Buffer.from(v)))), kept = () => app.db.prepare('SELECT count(*) AS n FROM taken WHERE file IS NOT NULL').get().n;
+  const n = kept(), rx = await report(a, m, x, 'sexual'), ry = await report(a, m, y, 'sexual'), rz = await report(a, m, z, 'hate');
+  assert.equal((await signed(m, 'DELETE', `/v1/blob/${x.id}`)).status, 200); assert.equal(kept(), n + 2); assert.match(desk('restore', rx.number), /stays gone/); assert.equal(await up(x), 404);
+  await signed(m, 'DELETE', '/v1/me'); await app.people.sweep(); assert.equal(kept(), n + 1); desk('photo', ry.number, join(dir, 'y.jpg')); assert.equal(readFileSync(join(dir, 'y.jpg'), 'utf8'), 'y');
+  desk('restore', ry.number); assert.equal(await up(y), 404); assert.equal(kept(), n);
+  // Already deleted by its owner, but phones still need telling.
+  desk('remove', rz.number); const { taken } = (await signed(a, 'GET', '/v1/taken')).json; for (const b of [x, y, z]) assert.ok(taken.includes(b.id));
+});
+test('a photo that may show a child is never opened at the desk', async () => {
+  const a = await member(), c = await member(), m = await member(), b = await lend(m, Buffer.from('child')), out = join(dir, 'never.jpg');
+  const first = await report(a, m, b, 'sexual'), r = await report(c, m, b, 'minor'); assert.equal(r.json.hidden, true);
+  const bare = await signed(a, 'POST', '/v1/reports', { about: m.id, reason: 'minor', photo: Buffer.from('jpeg').toString('base64') }); assert.equal(bare.status, 200);
+  for (const n of [r.number, first.number, String(Number(r.number) + 1)]) { assert.match(desk('photo', n, out), /police or a lawyer/); assert.throws(() => readFileSync(out)); }
+  assert.equal(files().filter((f) => readFileSync(join(dir, 'files', f)).includes('child')).length, 0);
+  assert.match(desk('remove', r.number), /stays open/); const open = desk('reports'); assert.ok(open.includes(`#${r.number} `)); assert.ok(!open.includes(`#${first.number} `));
+  await app.people.sweep(); assert.ok(files().includes(app.db.prepare('SELECT file FROM reports WHERE id = ?').get(Number(r.number)).file)); assert.match(desk('close', r.number), /Closed/);
+});
+test("three wrong reports and someone's word stops hiding things", async () => {
+  const a = await member(), c = await member(), m = await member(), b = await lend(m, Buffer.from('fine'));
+  for (let i = 0; i < 3; i++) { const r = await report(a, m, b, 'consent'); assert.equal(r.json.hidden, true, `report ${i}`); desk('restore', r.number); }
+  assert.deepEqual((await report(a, m, b, 'consent')).json, { ok: true, hidden: false }); assert.equal(await up(b), 200); assert.equal((await report(c, m, b, 'consent')).json.hidden, true);
+});
+test('a database from before reports had proof still opens', async () => {
+  for (const [t, c] of [['people', 'wrong'], ['reports', 'kind'], ['reports', 'blob'], ['reports', 'key']]) app.db.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
+  app.db.exec('DROP TABLE blocks; DROP TABLE befores; DROP TABLE taken'); await app.close(); await start();
+  const a = await member(), m = await member(), b = await lend(m, Buffer.from('jpeg')); assert.equal((await report(a, m, b, 'sexual')).json.hidden, true);
 });
 test('one college at a time', async () => {
   await app.close(); await start({ open: false });

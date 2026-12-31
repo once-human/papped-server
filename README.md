@@ -12,9 +12,23 @@ Accounts, usernames, and a place to leave sealed photos and chats until friends 
 - **Keys, not passwords.** A phone signs every request, and its id is made from the same key.
 - **Doors.** Only a friend can leave something in your box.
 - **Sealed.** Posts, comments and chats are locked on the phone. A photo is stored once.
-- **30 days.** Chats stay, locked, for 30 days after delivery, so a new phone can catch up.
+- **30 days.** Chats stay, locked, for 30 days after delivery, so a new phone can catch up. Only what hasn't been collected can fill a box. If a box gets too big, the oldest collected chats go first.
+- **Blocking.** Someone you block can't find you, see your picture or ask to be friends, and isn't told.
+- **Two backups.** The newest, and an older one that is replaced at most once a day and kept for 30 days.
+- **Reports.** A report can come with a photo's id and key. If the key opens a photo that person uploaded, and the reason is `sexual`, `consent` or `minor`, it's hidden from everyone until the desk looks. After 3 wrong reports, someone's word stops hiding things.
 
-It can see usernames, names, the picture of anyone who lets strangers see it, how many people have papped someone, who sends a friend request to whom, when phones connect, how big things are, and internet addresses.
+It can see usernames, names, the picture of anyone who lets strangers see it, how many people have papped someone, who sends a friend request to whom, when phones connect, how big things are, who blocks whom, and internet addresses. It can open a photo only when someone reports it and hands over its key.
+
+## Newer requests
+
+All signed, like the rest.
+
+| Request | What it does |
+| --- | --- |
+| `PUT` or `DELETE /v1/blocks/ID` | Block or unblock someone. Any id gets the same yes. |
+| `GET /v1/vault?before=1` | The backup before the newest one |
+| `POST /v1/reports` | `about`, `reason` (`fake`, `consent`, `sexual`, `hate`, `minor`, `pretend`, `threat`), and if you have them `words`, `photo`, `kind` (`post`, `comment`, `chat`, `article`, `account`), `blob` and `key`. Says whether the photo is now `hidden`. |
+| `GET /v1/taken?since=MS` | Photo ids to remove (`taken`), ids that were fine after all (`back`), and `now` to ask with next time |
 
 ## Settings
 
@@ -31,6 +45,9 @@ It can see usernames, names, the picture of anyone who lets strangers see it, ho
 ## The desk
 
 `node src/desk.js` lists reports, shows a reported photo, bans an account and lets a college in.
+
+- `restore ID` puts a hidden photo back and closes its reports. `remove ID` deletes it for good. `ID` is the report's number.
+- `photo ID` refuses if anyone said the photo shows someone under 18. Go to the police or a lawyer first. That report stays open, and what was sent is kept until 90 days after you close it.
 
 ## Before it goes public
 
